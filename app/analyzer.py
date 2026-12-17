@@ -105,13 +105,13 @@ def _discover_models(client) -> list:
     return found[:4]
 
 
-def _gemini(user: str) -> dict:
+def _gemini(user: str, system: str = None) -> dict:
     from google import genai
     from google.genai import types
 
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     config = types.GenerateContentConfig(
-        system_instruction=SYSTEM,
+        system_instruction=system or SYSTEM,
         response_mime_type="application/json",
         temperature=0.2,
         max_output_tokens=8000,
@@ -147,11 +147,11 @@ def _gemini(user: str) -> dict:
     raise RuntimeError(f"Gemini call failed. Tried models: {', '.join(tried)}. {detail}")
 
 
-def _claude(user: str) -> dict:
+def _claude(user: str, system: str = None) -> dict:
     import anthropic
 
     client = anthropic.Anthropic()
-    resp = client.messages.create(model=CLAUDE_MODEL, max_tokens=4000, system=SYSTEM,
+    resp = client.messages.create(model=CLAUDE_MODEL, max_tokens=4000, system=system or SYSTEM,
                                   messages=[{"role": "user", "content": user}])
     return parse_json("".join(b.text for b in resp.content if b.type == "text"))
 
@@ -168,3 +168,25 @@ def analyze(resume_text: str, job_description: str, mode: str) -> dict:
     user = _user_prompt(resume_text, job_description, mode)
     raw = _gemini(user) if provider() == "gemini" else _claude(user)
     return verify_result(normalize(raw), resume_text)
+
+
+SYSTEM_APPLY = """You edit single lines of a resume. Rules:
+1. Use ONLY facts found in the RESUME TEXT or in USER FACTS. Never invent employers, tools, dates, results or numbers.
+2. Make the smallest change that satisfies the instructions. Keep the candidate's voice: no first-person pronouns, past tense for finished work.
+3. Return each line as ONE line of plain text, no bullet symbol and no line breaks.
+4. If an instruction needs a fact you do not have, still improve what you can WITHOUT it, and say what is missing in `needs` (a short phrase). Do not add bracket placeholders.
+5. If an item asks you to fill existing [bracket placeholders], fill them only when USER FACTS gives the value; otherwise leave that placeholder exactly as it is.
+Return ONLY JSON, no markdown: {"items": [{"index": 0, "revised": "the new line", "needs": ""}]}"""
+
+
+def apply_changes(resume_text: str, items: list, user_facts: str) -> dict:
+    """items: [{"index": int, "line": str, "instructions": [str]}] -> {index: {"revised": str, "needs": str}}"""
+    user = (f"RESUME TEXT (for facts only):\n{resume_text[:15000]}\n\n"
+            f"USER FACTS:\n{user_facts.strip()[:3000] or '(none)'}\n\n"
+            f"ITEMS:\n{json.dumps(items, ensure_ascii=False)}")
+    raw = _gemini(user, SYSTEM_APPLY) if provider() == "gemini" else _claude(user, SYSTEM_APPLY)
+    out = {}
+    for it in (raw.get("items") if isinstance(raw, dict) else None) or []:
+        if isinstance(it, dict) and isinstance(it.get("index"), int) and str(it.get("revised", "")).strip():
+            out[it["index"]] = {"revised": str(it["revised"]).strip(), "needs": str(it.get("needs") or "")}
+    return out

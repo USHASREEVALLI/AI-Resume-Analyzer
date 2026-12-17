@@ -86,6 +86,30 @@ ul.clean{margin:6px 0 0;padding-left:18px;font-size:14px}
 details{margin-top:10px} summary{cursor:pointer;font-weight:700;font-size:14px;color:var(--em-700)}
 pre{white-space:pre-wrap;background:#fff;border:1px solid var(--line);padding:12px;border-radius:9px;font:13px/1.5 ui-monospace,Menlo,monospace;max-height:340px;overflow:auto}
 .hint{color:var(--muted);font-size:14px;margin:0 0 12px}
+
+.pick{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
+.pick input{margin-top:5px;width:17px;height:17px;accent-color:var(--em-600);flex:none}
+.fixes li{padding:0}
+.fixes li label{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;cursor:pointer}
+.fixes li label input{margin-top:4px;width:17px;height:17px;accent-color:var(--em-600);flex:none}
+.fixes li:has(input:checked){background:var(--em-100);border-color:var(--em-500)}
+.opt label.pick b{font-size:13px}
+.opt:has(input:checked){background:var(--em-50);border-radius:9px;padding:10px 12px;border:1px solid var(--em-500)}
+.genbar{position:sticky;bottom:12px;margin-top:18px;background:var(--card);border:1px solid var(--em-200);border-radius:12px;padding:12px 16px;box-shadow:0 6px 24px rgba(6,78,59,.15);z-index:5}
+.genrow{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+button.gen{background:var(--em-700);color:#fff;border:0;border-radius:9px;padding:10px 18px;font:700 14px "Plus Jakarta Sans",system-ui,sans-serif;cursor:pointer}
+button.gen:hover{background:var(--em-900)}
+button.gen:disabled{opacity:.45;cursor:not-allowed}
+button.alt{background:#fff;color:var(--em-700);border:1px solid var(--em-600)}
+button.alt:hover{background:var(--em-50)}
+.genbar details{margin-top:8px}
+.genbar textarea{min-height:70px;margin-top:6px}
+.resumeprev{white-space:pre-wrap;background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px 20px;font:14px/1.6 "Plus Jakarta Sans",system-ui,sans-serif}
+mark.chg{background:var(--mark);padding:1px 2px;border-radius:3px}
+mark.chg .ph,.ph{background:#fde68a;color:#78350f;border-radius:3px;padding:0 2px}
+.warnbox{background:var(--amber-bg);border:1px solid #fcd34d;color:#78350f;border-radius:10px;padding:10px 14px;margin:0 0 12px;font-size:14px}
+.warnbox ul{margin:6px 0 0;padding-left:18px}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 12px}
 </style>
 </head>
 <body>
@@ -166,6 +190,62 @@ $("go").onclick=async()=>{
   $("go").disabled=false;$("go").textContent="Analyze my resume";
 };
 
+function showTab(name){
+  document.querySelectorAll(".tab").forEach(x=>x.setAttribute("aria-selected",x.dataset.tab===name));
+  document.querySelectorAll(".pane").forEach(x=>x.hidden=x.dataset.pane!==name);
+}
+function selected(){
+  const d=window._rep,sel=[],fixMap={};
+  document.querySelectorAll(".pick-in:checked").forEach(c=>{
+    const i=+c.dataset.i,j=+c.dataset.j;
+    if(c.dataset.kind==="rw"){const r=d.rewrites[i];sel.push({type:"rewrite",original:r.original,text:r.options[j].text,instructions:[]})}
+    else{const f=d.line_feedback[i];(fixMap[i]=fixMap[i]||{type:"fix",original:f.quote,text:"",instructions:[]}).instructions.push(f.fixes[j])}
+  });
+  return sel.concat(Object.values(fixMap));
+}
+function wirePicks(){
+  const upd=()=>{const n=document.querySelectorAll(".pick-in:checked").length;$("selCount").innerHTML="<b>"+n+"</b> selected";$("genBtn").disabled=n===0};
+  document.querySelectorAll(".pick-in").forEach(c=>c.onchange=()=>{
+    if(c.checked&&c.dataset.kind==="rw")document.querySelectorAll('.pick-in[data-kind="rw"][data-i="'+c.dataset.i+'"]').forEach(o=>{if(o!==c)o.checked=false});
+    upd()});
+  $("genBtn").onclick=generate;
+}
+const phHtml=t=>esc(t).replace(/\[[^\]\n]{1,40}\]/g,m=>'<span class="ph">'+m+'</span>');
+async function generate(){
+  const btn=$("genBtn");btn.disabled=true;btn.textContent="Building your resume…";
+  const body={resume_text:window._rep.parser.extracted_text,selections:selected(),user_facts:$("facts").value,access_code:$("code").value};
+  try{
+    const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const j=await r.json();
+    if(!r.ok)throw new Error(typeof j.detail==="string"?j.detail:"Something went wrong.");
+    window._revised=j.revised_text;
+    renderNew(j);showTab("new");window.scrollTo({top:0,behavior:"smooth"});
+  }catch(e){showTab("new");$("newBody").innerHTML='<div class="err">'+esc(e.message)+'</div>'}
+  btn.textContent="Generate my updated resume";btn.disabled=document.querySelectorAll(".pick-in:checked").length===0;
+}
+function renderNew(j){
+  let h="";
+  const warns=[];
+  j.changes.forEach(c=>c.flags.forEach(f=>warns.push(f+" (in: \""+c.new.slice(0,60)+(c.new.length>60?"…":"")+"\")")));
+  j.skipped.forEach(s=>warns.push("Not applied: "+s.reason+" ("+s.original.slice(0,60)+")"));
+  h+=`<p class="hint"><b>${j.changes.length}</b> change${j.changes.length===1?"":"s"} applied. Changed lines are highlighted here and are plain in the download.</p>`;
+  if(warns.length)h+=`<div class="warnbox"><b>Check before you send it</b><ul>${warns.map(w=>`<li>${esc(w)}</li>`).join("")}</ul></div>`;
+  h+=`<div class="actions"><button class="gen" id="dlBtn">Download Word file</button><button class="gen alt" id="cpBtn">Copy text</button></div>`;
+  let out="",cur=0;const t=j.revised_text;
+  j.changes.forEach(c=>{out+=phHtml(t.slice(cur,c.new_start))+'<mark class="chg">'+phHtml(t.slice(c.new_start,c.new_end))+'</mark>';cur=c.new_end});
+  out+=phHtml(t.slice(cur));
+  h+=`<div class="resumeprev">${out}</div><p class="note">The layout is simplified (plain headings and bullets). If you use a design template, copy the changed lines into it.</p>`;
+  $("newBody").innerHTML=h;
+  $("cpBtn").onclick=()=>{navigator.clipboard.writeText(window._revised);$("cpBtn").textContent="Copied";setTimeout(()=>$("cpBtn").textContent="Copy text",1500)};
+  $("dlBtn").onclick=async()=>{
+    try{
+      const r=await fetch("/api/docx",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:window._revised,access_code:$("code").value})});
+      if(!r.ok)throw new Error("Could not build the Word file.");
+      const b=await r.blob(),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="Updated-Resume.docx";a.click();URL.revokeObjectURL(a.href);
+    }catch(e){alert(e.message)}
+  };
+}
+
 const LABELS={relevance:"Relevance",impact:"Impact",clarity:"Clarity",structure:"Structure",ats_readability:"ATS readability"};
 const band=s=>s>=7?"good":s>=4?"mid":"low";
 
@@ -175,6 +255,7 @@ function render(d){
   if(reqs.length)tabs.push(["job","Job match",reqs.length]);
   tabs.push(["fix","Fix these lines",d.line_feedback.length]);
   if(d.rewrites.length)tabs.push(["rew","Rewrites",d.rewrites.length]);
+  tabs.push(["new","Your new resume",null]);
   tabs.push(["ats","ATS view",null]);
 
   let h=`<div class="summary">${esc(d.summary)}</div>`;
@@ -198,27 +279,30 @@ function render(d){
   }
 
   // Fix these lines
-  h+=`<div class="pane" data-pane="fix" hidden><p class="hint">Each fix is an option. Use the one that fits you.</p>`;
-  d.line_feedback.forEach(f=>{
+  h+=`<div class="pane" data-pane="fix" hidden><p class="hint">Tick the fixes you want. They are applied when you click Generate.</p>`;
+  d.line_feedback.forEach((f,i)=>{
     h+=`<div class="card"><span class="q">${esc(f.quote)}</span><div class="meta"><b>Problem:</b> ${esc(f.issue)}</div>`;
-    if(f.fixes&&f.fixes.length)h+=`<div class="lbl" style="margin-top:12px">Ways to fix it</div><ul class="fixes">${f.fixes.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`;
+    if(f.fixes&&f.fixes.length)h+=`<div class="lbl" style="margin-top:12px">Ways to fix it</div><ul class="fixes">${f.fixes.map((x,j)=>`<li><label><input type="checkbox" class="pick-in" data-kind="fix" data-i="${i}" data-j="${j}"><span>${esc(x)}</span></label></li>`).join("")}</ul>`;
     h+=`</div>`});
   if(!d.line_feedback.length)h+=`<div class="meta">No line-level issues could be verified against your text.</div>`;
   h+=`</div>`;
 
   // Rewrites
   if(d.rewrites.length){
-    h+=`<div class="pane" data-pane="rew" hidden><p class="hint">Rewrites use only facts from your resume. Numbers that are not in your resume are flagged.</p>`;
-    d.rewrites.forEach(r=>{
+    h+=`<div class="pane" data-pane="rew" hidden><p class="hint">Tick one option per line to use it in your new resume. Rewrites use only facts from your resume, and numbers that are not in it are flagged.</p>`;
+    d.rewrites.forEach((r,i)=>{
       h+=`<div class="card"><div class="lbl">Original</div><span class="q">${esc(r.original)}</span>`;
-      r.options.forEach(o=>{
-        h+=`<div class="opt"><div class="optHead"><b>${esc(o.label)}</b><button class="copy" data-t="${esc(o.text)}">Copy</button></div><div class="new">${esc(o.text)}</div>`;
+      r.options.forEach((o,j)=>{
+        h+=`<div class="opt"><div class="optHead"><label class="pick"><input type="checkbox" class="pick-in" data-kind="rw" data-i="${i}" data-j="${j}"><b>${esc(o.label)}</b></label><button class="copy" data-t="${esc(o.text)}">Copy</button></div><div class="new">${esc(o.text)}</div>`;
         if(o.invented_numbers&&o.invented_numbers.length)h+=`<div class="flag">Check these numbers, they are not in your resume: ${esc(o.invented_numbers.join(", "))}</div>`;
         h+=`</div>`});
-      if(r.questions&&r.questions.length)h+=`<div class="meta"><b>Answer these to make it stronger:</b><ul class="clean">${r.questions.map(q=>`<li>${esc(q)}</li>`).join("")}</ul></div>`;
+      if(r.questions&&r.questions.length)h+=`<div class="meta"><b>Answer these to make it stronger</b> (put the answers in the "Facts to use" box at the bottom):<ul class="clean">${r.questions.map(q=>`<li>${esc(q)}</li>`).join("")}</ul></div>`;
       h+=`</div>`});
     h+=`</div>`;
   }
+
+  // New resume
+  h+=`<div class="pane" data-pane="new" hidden><div id="newBody"><p class="hint">Tick the fixes and rewrites you want in the other tabs, then click <b>Generate my updated resume</b> at the bottom.</p></div></div>`;
 
   // ATS view
   const p=d.parser;
@@ -228,7 +312,11 @@ function render(d){
   else h+=`<div class="meta">No parsing problems detected.</div>`;
   h+=`<details open><summary>Extracted text</summary><pre>${esc(p.extracted_text)}</pre></details></div>`;
 
+  h+=`<div class="genbar"><div class="genrow"><span id="selCount"><b>0</b> selected</span><button class="gen" id="genBtn" disabled>Generate my updated resume</button></div>
+    <details><summary>Facts to use (optional)</summary><textarea id="facts" placeholder="Add real details the AI may use, for example: tone range was 200 Hz to 2 kHz; tested with a speaker and oscilloscope. Only your resume and this box are used as facts."></textarea></details></div>`;
+  window._rep=d;
   $("out").innerHTML=h;
+  wirePicks();
   document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>{
     document.querySelectorAll(".tab").forEach(x=>x.setAttribute("aria-selected",x===t));
     document.querySelectorAll(".pane").forEach(x=>x.hidden=x.dataset.pane!==t.dataset.tab);

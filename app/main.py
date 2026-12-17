@@ -3,11 +3,15 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .analyzer import analyze, provider
+from .analyzer import analyze, apply_changes, provider
+from .docbuilder import build_docx
+from .rewrite import apply_edits, find_span, flags_for, placeholders
+from .verify import norm
 from .limits import limiter
 from .parser import extract_text
 
@@ -66,6 +70,106 @@ async def analyze_resume(
     report["parser"]["extracted_text"] = parsed["text"]
     report["usage"] = {"remaining": remaining}
     return report
+
+
+class Selection(BaseModel):
+    type: str  # "fix" or "rewrite"
+    original: str = Field(max_length=2000)
+    instructions: list[str] = []  # for "fix": the fixes the user ticked
+    text: str = Field("", max_length=2000)  # for "rewrite": the option the user ticked
+
+
+class GenerateRequest(BaseModel):
+    resume_text: str = Field(max_length=30000)
+    selections: list[Selection] = Field(max_length=40)
+    user_facts: str = Field("", max_length=3000)
+    access_code: str = ""
+
+
+def _check_code(code: str):
+    if ACCESS_CODE and not hmac.compare_digest(code.strip().encode(), ACCESS_CODE.encode()):
+        raise HTTPException(401, "Wrong or missing access code.")
+
+
+@app.post("/api/generate")
+async def generate(req: GenerateRequest, request: Request):
+    _check_code(req.access_code)
+    if not req.selections:
+        raise HTTPException(400, "Tick at least one change first.")
+    if not provider():
+        raise HTTPException(500, "Server is missing its API key.")
+
+    # one change per line; a rewrite option beats tick-boxed fixes on the same line
+    chosen = {}
+    for sel in req.selections:
+        key = norm(sel.original)
+        if not key:
+            continue
+        if sel.type == "rewrite" and sel.text.strip():
+            chosen[key] = sel
+        elif sel.type == "fix" and sel.instructions and key not in chosen:
+            chosen[key] = sel
+
+    skipped, plan = [], []
+    for sel in chosen.values():
+        span = find_span(req.resume_text, sel.original)
+        if not span:
+            skipped.append({"original": sel.original, "reason": "Could not find this line in your resume text"})
+            continue
+        plan.append({"sel": sel, "start": span[0], "end": span[1]})
+
+    ai_items, direct = [], []
+    for n, item in enumerate(plan):
+        sel = item["sel"]
+        if sel.type == "fix":
+            ai_items.append({"index": n, "line": sel.original, "instructions": sel.instructions[:5]})
+        elif req.user_facts.strip() and placeholders(sel.text):
+            ai_items.append({"index": n, "line": sel.text,
+                             "instructions": ["Fill the [bracket placeholders] using USER FACTS where possible. Change nothing else."]})
+        else:
+            direct.append(n)
+
+    ip = client_ip(request)
+    ok, msg, remaining = limiter.reserve(ip, "generate")
+    if not ok:
+        raise HTTPException(429, msg)
+    try:
+        ai = await run_in_threadpool(apply_changes, req.resume_text, ai_items, req.user_facts) if ai_items else {}
+    except Exception as e:
+        limiter.refund(ip, "generate")
+        raise HTTPException(502, f"Could not build the resume: {e}")
+
+    edits = []
+    for n, item in enumerate(plan):
+        sel = item["sel"]
+        needs = ""
+        if n in direct:
+            new = sel.text.strip()
+        elif n in ai:
+            new, needs = ai[n]["revised"], ai[n]["needs"]
+        else:
+            skipped.append({"original": sel.original, "reason": "The AI did not return a new version of this line"})
+            continue
+        edits.append({"start": item["start"], "end": item["end"], "new": new, "original": sel.original,
+                      "kind": sel.type, "needs": needs,
+                      "flags": flags_for(new, req.resume_text, req.user_facts, needs)})
+    revised, applied, overlap = apply_edits(req.resume_text, edits)
+    skipped += [{"original": e["original"], "reason": e["reason"]} for e in overlap]
+    changes = [{k: e[k] for k in ("original", "new", "kind", "flags", "new_start", "new_end")} for e in applied]
+    return {"revised_text": revised, "changes": changes, "skipped": skipped, "usage": {"remaining": remaining}}
+
+
+class DocxRequest(BaseModel):
+    text: str = Field(max_length=30000)
+    access_code: str = ""
+
+
+@app.post("/api/docx")
+def make_docx(req: DocxRequest):
+    _check_code(req.access_code)
+    data = build_docx(req.text)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": 'attachment; filename="Updated-Resume.docx"'})
 
 
 @app.get("/")
