@@ -110,6 +110,42 @@ mark.chg .ph,.ph{background:#fde68a;color:#78350f;border-radius:3px;padding:0 2p
 .warnbox{background:var(--amber-bg);border:1px solid #fcd34d;color:#78350f;border-radius:10px;padding:10px 14px;margin:0 0 12px;font-size:14px}
 .warnbox ul{margin:6px 0 0;padding-left:18px}
 .actions{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 12px}
+
+.loading{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:34px 28px;text-align:center}
+.loading.small{padding:22px 18px}
+.dino{display:block;margin:0 auto 10px;width:170px;height:auto;overflow:visible}
+.loading.small .dino{width:128px}
+.dino .gline{stroke:var(--em-200);stroke-width:3;stroke-linecap:round;stroke-dasharray:8 12;animation:dground .6s linear infinite}
+.dino .dbody{animation:dbob .6s ease-in-out infinite}
+.dino .leg{animation:dleg .6s ease-in-out infinite;transform-origin:var(--ox) 88px}
+.dino .l1{--ox:66px}
+.dino .l2{--ox:98px;animation-delay:-.3s}
+.dino .dtail{animation:dtail .6s ease-in-out infinite;transform-origin:50px 62px}
+.dino .dhead{animation:dhead .6s ease-in-out infinite;transform-origin:112px 64px}
+.dino .darm{animation:darm .6s ease-in-out infinite;transform-origin:104px 70px}
+.dino .note{font:700 14px "Plus Jakarta Sans",system-ui,sans-serif;fill:var(--em-600);opacity:0;animation:dnote 1.8s ease-out infinite}
+.dino .n2{animation-delay:.9s;fill:var(--em-500)}
+@keyframes dground{to{stroke-dashoffset:20}}
+@keyframes dbob{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+@keyframes dleg{0%,100%{transform:rotate(-22deg)}50%{transform:rotate(22deg)}}
+@keyframes dtail{0%,100%{transform:rotate(-12deg)}50%{transform:rotate(14deg)}}
+@keyframes dhead{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(5deg)}}
+@keyframes darm{0%,100%{transform:rotate(-20deg)}50%{transform:rotate(25deg)}}
+@keyframes dnote{0%{opacity:0;transform:translateY(0)}20%{opacity:1}100%{opacity:0;transform:translateY(-22px)}}
+.loading h2{margin:0 0 4px;font-size:21px}
+.loading .sub{margin:0 0 18px}
+.ldbar{height:8px;background:var(--em-50);border:1px solid var(--em-100);border-radius:99px;overflow:hidden;max-width:420px;margin:0 auto 20px}
+.ldbar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--em-600),var(--em-500));border-radius:99px;transition:width .5s ease}
+.ldsteps{list-style:none;margin:0 auto;padding:0;max-width:340px;text-align:left;display:grid;gap:9px}
+.ldsteps li{display:flex;gap:10px;align-items:center;font-size:14px;color:var(--muted);opacity:.55}
+.ldsteps li .ic{flex:none;width:20px;height:20px;border-radius:50%;border:2px solid var(--line);display:grid;place-items:center}
+.ldsteps li.done{opacity:1;color:var(--ink)}
+.ldsteps li.done .ic{background:var(--em-600);border-color:var(--em-600)}
+.ldsteps li.done .ic::after{content:"";width:5px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.ldsteps li.now{opacity:1;color:var(--ink);font-weight:600}
+.ldsteps li.now .ic{border-color:var(--em-500);border-top-color:transparent;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.dino *,.ldsteps li.now .ic{animation:none!important}.ldbar i{transition:none}}
 </style>
 </head>
 <body>
@@ -179,14 +215,16 @@ $("go").onclick=async()=>{
   if(!chosen){$("error").innerHTML='<div class="err">Choose a resume file first.</div>';return}
   const fd=new FormData();
   fd.append("file",chosen);fd.append("job_description",$("jd").value);fd.append("mode",$("mode").value);fd.append("access_code",$("code").value);
-  $("go").disabled=true;$("go").textContent="Analyzing… about 20 seconds";
+  $("go").disabled=true;$("go").textContent="Analyzing…";
+  const stop=startLoading($("out"),LOAD_ANALYZE);
+  if(window.innerWidth<=900)$("out").scrollIntoView({behavior:"smooth"});
   try{
     const r=await fetch("/api/analyze",{method:"POST",body:fd});
-    const j=await r.json();
-    if(!r.ok)throw new Error(j.detail||"Something went wrong.");
-    render(j);
+    const j=await readJson(r);
+    if(!r.ok)throw new Error(typeof j.detail==="string"?j.detail:"Something went wrong.");
+    stop();render(j);
     if(j.usage)$("usage").textContent=j.usage.remaining+" free analyses left today.";
-  }catch(e){$("error").innerHTML='<div class="err">'+esc(e.message)+'</div>'}
+  }catch(e){stop();$("out").innerHTML=EMPTY;$("error").innerHTML='<div class="err">'+esc(e.message)+'</div>'}
   $("go").disabled=false;$("go").textContent="Analyze my resume";
 };
 
@@ -212,15 +250,16 @@ function wirePicks(){
 }
 const phHtml=t=>esc(t).replace(/\[[^\]\n]{1,40}\]/g,m=>'<span class="ph">'+m+'</span>');
 async function generate(){
-  const btn=$("genBtn");btn.disabled=true;btn.textContent="Building your resume…";
+  const btn=$("genBtn");btn.disabled=true;btn.textContent="Building…";
+  showTab("new");const stop=startLoading($("newBody"),LOAD_BUILD);
   const body={resume_text:window._rep.parser.extracted_text,selections:selected(),user_facts:$("facts").value,access_code:$("code").value};
   try{
     const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-    const j=await r.json();
+    const j=await readJson(r);
     if(!r.ok)throw new Error(typeof j.detail==="string"?j.detail:"Something went wrong.");
     window._revised=j.revised_text;
-    renderNew(j);showTab("new");window.scrollTo({top:0,behavior:"smooth"});
-  }catch(e){showTab("new");$("newBody").innerHTML='<div class="err">'+esc(e.message)+'</div>'}
+    stop();renderNew(j);window.scrollTo({top:0,behavior:"smooth"});
+  }catch(e){stop();$("newBody").innerHTML='<div class="err">'+esc(e.message)+'</div>'}
   btn.textContent="Generate my updated resume";btn.disabled=document.querySelectorAll(".pick-in:checked").length===0;
 }
 function renderNew(j){
@@ -244,6 +283,27 @@ function renderNew(j){
       const b=await r.blob(),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="Updated-Resume.docx";a.click();URL.revokeObjectURL(a.href);
     }catch(e){alert(e.message)}
   };
+}
+
+const EMPTY=$("out").innerHTML;
+const LOAD_ANALYZE={title:"Reading your resume",steps:["Reading your file","Checking how an ATS sees it","Matching it to the job","Finding the lines worth fixing","Checking every quote is really yours"]};
+const LOAD_BUILD={title:"Building your resume",sub:"This usually takes about 10 seconds.",steps:["Applying your picks","Checking nothing was made up","Putting it together"],small:true};
+function startLoading(target,cfg){
+  const t0=Date.now();
+  target.innerHTML=`<div class="loading${cfg.small?" small":""}" role="status" aria-live="polite"><svg class="dino" viewBox="0 0 180 120" aria-hidden="true"><line class="gline" x1="0" y1="110" x2="180" y2="110"/><text class="note" x="128" y="22">&#9834;</text><text class="note n2" x="146" y="30">&#9835;</text><g class="dbody"><g class="dtail"><path d="M52 58 C34 64 18 60 8 46 C22 50 34 50 54 46 Z" fill="#10b981"/></g><path d="M62 42 l6 -11 l6 11 Z M78 38 l6 -11 l6 11 Z M94 38 l6 -11 l6 11 Z" fill="#047857"/><ellipse cx="82" cy="66" rx="38" ry="28" fill="#10b981"/><ellipse cx="88" cy="75" rx="24" ry="16" fill="#d1fae5"/><g class="leg l1"><rect x="60" y="86" width="12" height="20" rx="6" fill="#059669"/><ellipse cx="68" cy="107" rx="10" ry="4" fill="#047857"/></g><g class="leg l2"><rect x="92" y="86" width="12" height="20" rx="6" fill="#059669"/><ellipse cx="100" cy="107" rx="10" ry="4" fill="#047857"/></g><g class="darm"><rect x="102" y="68" width="16" height="7" rx="3.5" fill="#059669"/></g><g class="dhead"><circle cx="126" cy="46" r="22" fill="#10b981"/><circle cx="134" cy="41" r="4" fill="#064e3b"/><circle cx="135.3" cy="39.7" r="1.3" fill="#fff"/><ellipse cx="138" cy="54" rx="5.5" ry="3.2" fill="#6ee7b7"/><path d="M143 52 q-6 7 -14 3" stroke="#064e3b" fill="none" stroke-width="2.2" stroke-linecap="round"/></g></g></svg><h2 id="ldTitle"></h2><p class="sub" id="ldSub"></p><div class="ldbar"><i id="ldFill"></i></div><ul class="ldsteps">${cfg.steps.map(t=>`<li><span class="ic"></span>${esc(t)}</li>`).join("")}</ul></div>`;
+  const lis=target.querySelectorAll(".ldsteps li"),per=cfg.small?3:4.5;
+  const tick=()=>{
+    const s=(Date.now()-t0)/1000,act=Math.min(lis.length-1,Math.floor(s/per));
+    $("ldFill").style.width=(92*(1-Math.exp(-s/14)))+"%";
+    lis.forEach((li,i)=>li.className=i<act?"done":i===act?"now":"");
+    $("ldTitle").textContent=s<12?cfg.title:s<35?"Almost there…":"Still working, thanks for waiting";
+    $("ldSub").textContent=s<35?(cfg.sub||"This usually takes about 20 seconds."):"The free server can be slow, especially if it has been asleep. Please keep this tab open.";
+  };
+  tick();const id=setInterval(tick,400);
+  return()=>clearInterval(id);
+}
+async function readJson(r){
+  try{return await r.json()}catch(e){throw new Error("The server did not answer properly. It may be waking up or busy, so please try again in a minute.")}
 }
 
 const LABELS={relevance:"Relevance",impact:"Impact",clarity:"Clarity",structure:"Structure",ats_readability:"ATS readability"};
