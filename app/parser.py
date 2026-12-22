@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Ushasreevalli G. All rights reserved.
+# Viewing only. No copying, modification or reuse without written permission. See LICENSE.
 """Resume parsing + ATS-style readability checks. Works fully in memory (nothing is written to disk)."""
 import io
 import re

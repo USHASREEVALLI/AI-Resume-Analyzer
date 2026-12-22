@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Ushasreevalli G. All rights reserved.
+# Viewing only. No copying, modification or reuse without written permission. See LICENSE.
 """Builds a clean, plain Word file from the final resume text."""
 import io
 import re

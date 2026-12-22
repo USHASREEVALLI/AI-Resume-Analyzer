@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Ushasreevalli G. All rights reserved.
+# Viewing only. No copying, modification or reuse without written permission. See LICENSE.
 """Applies the accepted changes inside the user's ORIGINAL file, so the download keeps their layout.
 DOCX: edits the text of the matching paragraph runs. PDF: erases the old text and writes the new text in
 the same place using the closest standard font. Nothing is stored; the file lives in memory only."""

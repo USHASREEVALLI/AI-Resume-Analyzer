@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Ushasreevalli G. All rights reserved.
+# Viewing only. No copying, modification or reuse without written permission. See LICENSE.
 """Simple in-memory daily limits so one visitor (or a bot) cannot burn the free API quota.
 Resets every UTC day and whenever the server restarts. Fine for a single free-tier instance."""
 import os

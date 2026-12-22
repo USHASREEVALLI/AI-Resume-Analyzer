@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Ushasreevalli G. All rights reserved.
+# Viewing only. No copying, modification or reuse without written permission. See LICENSE.
 """Resume analysis. Uses Gemini (free tier) if GEMINI_API_KEY is set, otherwise Claude if ANTHROPIC_API_KEY is set."""
 import json
 import os
