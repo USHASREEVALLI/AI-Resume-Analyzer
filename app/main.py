@@ -1,3 +1,4 @@
+import base64
 import hmac
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .analyzer import analyze, apply_changes, provider
 from .docbuilder import build_docx
+from .styled import edit_docx, edit_pdf
 from .rewrite import apply_edits, find_span, flags_for, placeholders
 from .verify import norm
 from .limits import limiter
@@ -80,7 +82,6 @@ class Selection(BaseModel):
 
 
 class GenerateRequest(BaseModel):
-    resume_text: str = Field(max_length=30000)
     selections: list[Selection] = Field(max_length=40)
     user_facts: str = Field("", max_length=3000)
     access_code: str = ""
@@ -92,12 +93,25 @@ def _check_code(code: str):
 
 
 @app.post("/api/generate")
-async def generate(req: GenerateRequest, request: Request):
+async def generate(request: Request, file: UploadFile = File(...), payload: str = Form(...)):
+    try:
+        req = GenerateRequest.model_validate_json(payload)
+    except Exception:
+        raise HTTPException(400, "Could not read your selections. Please try again.")
     _check_code(req.access_code)
     if not req.selections:
         raise HTTPException(400, "Tick at least one change first.")
     if not provider():
         raise HTTPException(500, "Server is missing its API key.")
+    data = await file.read()  # the original file, kept in memory only
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "File is larger than 5 MB.")
+    filename = file.filename or ""
+    try:
+        parsed = extract_text(filename, data)
+    except Exception:
+        raise HTTPException(400, "Could not read your resume file again. Please upload it and analyze once more.")
+    resume_text = parsed["text"]
 
     # one change per line; a rewrite option beats tick-boxed fixes on the same line
     chosen = {}
@@ -112,7 +126,7 @@ async def generate(req: GenerateRequest, request: Request):
 
     skipped, plan = [], []
     for sel in chosen.values():
-        span = find_span(req.resume_text, sel.original)
+        span = find_span(resume_text, sel.original)
         if not span:
             skipped.append({"original": sel.original, "reason": "Could not find this line in your resume text"})
             continue
@@ -134,7 +148,7 @@ async def generate(req: GenerateRequest, request: Request):
     if not ok:
         raise HTTPException(429, msg)
     try:
-        ai = await run_in_threadpool(apply_changes, req.resume_text, ai_items, req.user_facts) if ai_items else {}
+        ai = await run_in_threadpool(apply_changes, resume_text, ai_items, req.user_facts) if ai_items else {}
     except Exception as e:
         limiter.refund(ip, "generate")
         raise HTTPException(502, f"Could not build the resume: {e}")
@@ -152,11 +166,27 @@ async def generate(req: GenerateRequest, request: Request):
             continue
         edits.append({"start": item["start"], "end": item["end"], "new": new, "original": sel.original,
                       "kind": sel.type, "needs": needs,
-                      "flags": flags_for(new, req.resume_text, req.user_facts, needs)})
-    revised, applied, overlap = apply_edits(req.resume_text, edits)
+                      "flags": flags_for(new, resume_text, req.user_facts, needs)})
+    revised, applied, overlap = apply_edits(resume_text, edits)
     skipped += [{"original": e["original"], "reason": e["reason"]} for e in overlap]
     changes = [{k: e[k] for k in ("original", "new", "kind", "flags", "new_start", "new_end")} for e in applied]
-    return {"revised_text": revised, "changes": changes, "skipped": skipped, "usage": {"remaining": remaining}}
+    styled = None
+    name = filename.lower()
+    if applied and (name.endswith(".pdf") or name.endswith(".docx")):
+        pairs = [{"original": e["original"], "new": e["new"]} for e in applied]
+        try:
+            if name.endswith(".pdf"):
+                out, failed = await run_in_threadpool(edit_pdf, data, pairs)
+                ext, mime = "pdf", "application/pdf"
+            else:
+                out, failed = await run_in_threadpool(edit_docx, data, pairs)
+                ext, mime = "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            styled = {"ext": ext, "mime": mime, "b64": base64.b64encode(out).decode(), "failed": failed}
+        except Exception:
+            styled = None  # fall back to the plain Word file below
+    plain = base64.b64encode(await run_in_threadpool(build_docx, revised)).decode()
+    return {"revised_text": revised, "changes": changes, "skipped": skipped, "styled": styled,
+            "plain_docx_b64": plain, "usage": {"remaining": remaining}}
 
 
 class DocxRequest(BaseModel):

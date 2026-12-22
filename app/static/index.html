@@ -216,6 +216,7 @@ $("go").onclick=async()=>{
   const fd=new FormData();
   fd.append("file",chosen);fd.append("job_description",$("jd").value);fd.append("mode",$("mode").value);fd.append("access_code",$("code").value);
   $("go").disabled=true;$("go").textContent="Analyzing…";
+  window._file=chosen;
   const stop=startLoading($("out"),LOAD_ANALYZE);
   if(window.innerWidth<=900)$("out").scrollIntoView({behavior:"smooth"});
   try{
@@ -252,12 +253,14 @@ const phHtml=t=>esc(t).replace(/\[[^\]\n]{1,40}\]/g,m=>'<span class="ph">'+m+'</
 async function generate(){
   const btn=$("genBtn");btn.disabled=true;btn.textContent="Building…";
   showTab("new");const stop=startLoading($("newBody"),LOAD_BUILD);
-  const body={resume_text:window._rep.parser.extracted_text,selections:selected(),user_facts:$("facts").value,access_code:$("code").value};
+  const fd=new FormData();
+  fd.append("file",window._file);
+  fd.append("payload",JSON.stringify({selections:selected(),user_facts:$("facts").value,access_code:$("code").value}));
   try{
-    const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const r=await fetch("/api/generate",{method:"POST",body:fd});
     const j=await readJson(r);
     if(!r.ok)throw new Error(typeof j.detail==="string"?j.detail:"Something went wrong.");
-    window._revised=j.revised_text;
+    window._revised=j.revised_text;window._gen=j;
     stop();renderNew(j);window.scrollTo({top:0,behavior:"smooth"});
   }catch(e){stop();$("newBody").innerHTML='<div class="err">'+esc(e.message)+'</div>'}
   btn.textContent="Generate my updated resume";btn.disabled=document.querySelectorAll(".pick-in:checked").length===0;
@@ -269,20 +272,23 @@ function renderNew(j){
   j.skipped.forEach(s=>warns.push("Not applied: "+s.reason+" ("+s.original.slice(0,60)+")"));
   h+=`<p class="hint"><b>${j.changes.length}</b> change${j.changes.length===1?"":"s"} applied. Changed lines are highlighted here and are plain in the download.</p>`;
   if(warns.length)h+=`<div class="warnbox"><b>Check before you send it</b><ul>${warns.map(w=>`<li>${esc(w)}</li>`).join("")}</ul></div>`;
-  h+=`<div class="actions"><button class="gen" id="dlBtn">Download Word file</button><button class="gen alt" id="cpBtn">Copy text</button></div>`;
+  const st=j.styled,kind=st?(st.ext==="pdf"?"PDF":"Word"):"";
+  if(st&&st.failed&&st.failed.length)h+=`<div class="warnbox"><b>${st.failed.length} line${st.failed.length===1?"":"s"} could not be placed in your original layout</b> (it was too tight, or inside a text box or table). They are in the plain Word file below.<ul>${st.failed.map(f=>`<li>${esc(f.slice(0,80))}</li>`).join("")}</ul></div>`;
+  h+=`<div class="actions">${st?`<button class="gen" id="dlStyled">Download in your original ${kind} layout</button>`:""}<button class="gen${st?" alt":""}" id="dlPlain">Download editable Word file</button><button class="gen alt" id="cpBtn">Copy text</button></div>`;
+  if(st&&st.ext==="pdf")h+=`<p class="note" style="margin:-4px 0 12px">Your PDF keeps its design. Changed lines are written in the closest standard font, so they may look slightly different from the rest.</p>`;
   let out="",cur=0;const t=j.revised_text;
   j.changes.forEach(c=>{out+=phHtml(t.slice(cur,c.new_start))+'<mark class="chg">'+phHtml(t.slice(c.new_start,c.new_end))+'</mark>';cur=c.new_end});
   out+=phHtml(t.slice(cur));
-  h+=`<div class="resumeprev">${out}</div><p class="note">The layout is simplified (plain headings and bullets). If you use a design template, copy the changed lines into it.</p>`;
+  h+=`<div class="resumeprev">${out}</div><p class="note">${st?"This preview is plain text. Your download keeps your original design.":"The layout is simplified (plain headings and bullets). If you use a design template, copy the changed lines into it."}</p>`;
   $("newBody").innerHTML=h;
   $("cpBtn").onclick=()=>{navigator.clipboard.writeText(window._revised);$("cpBtn").textContent="Copied";setTimeout(()=>$("cpBtn").textContent="Copy text",1500)};
-  $("dlBtn").onclick=async()=>{
-    try{
-      const r=await fetch("/api/docx",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:window._revised,access_code:$("code").value})});
-      if(!r.ok)throw new Error("Could not build the Word file.");
-      const b=await r.blob(),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="Updated-Resume.docx";a.click();URL.revokeObjectURL(a.href);
-    }catch(e){alert(e.message)}
+  const save=(b64,mime,name)=>{
+    const bin=atob(b64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+    const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([u],{type:mime}));a.download=name;a.click();URL.revokeObjectURL(a.href);
   };
+  const stem=((window._file&&window._file.name)||"Resume").replace(/\.[^.]+$/,"");
+  if(st)$("dlStyled").onclick=()=>save(st.b64,st.mime,stem+"-updated."+st.ext);
+  $("dlPlain").onclick=()=>save(j.plain_docx_b64,"application/vnd.openxmlformats-officedocument.wordprocessingml.document",stem+"-updated-plain.docx");
 }
 
 const EMPTY=$("out").innerHTML;
